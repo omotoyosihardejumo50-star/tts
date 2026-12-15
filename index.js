@@ -8,575 +8,265 @@ import { handleTTSSourceRequest } from './src/handlers/tts-source-handler.js';
 import { getHTMLPage } from './src/templates/html-template.js';
 import { createStatsService } from './src/services/stats-factory.js';
 
-/* ============================================================
-   GEMINI TTS ADD-ON (keeps VoiceCafe unchanged)
-   ============================================================ */
+function clamp(n, min, max) { return Math.max(min, Math.min(max, n)); }
 
-const GEMINI_PRESETS = {
-  Storyteller: {
-    label: 'The Master Storyteller',
-    voice: 'Charon',
-    prompt: 'Crafts storytelling narration, engaging and clear'
-  },
-  PodcastHost: {
-    label: 'The Energetic Co-Host',
-    voice: 'Puck',
-    prompt: 'Podcast style conversation, energetic and lively'
-  },
-  TrainingGuide: {
-    label: 'The Training Guide',
-    voice: 'Kore',
-    prompt: 'A clear and authoritative trainer'
-  },
-  Meditation: {
-    label: 'The Meditation Guide',
-    voice: 'Aoede',
-    prompt: 'Airy, hushed, endlessly patient'
-  },
-  HypeAnnouncer: {
-    label: 'The Hype Announcer',
-    voice: 'Fenrir',
-    prompt: 'Booming, rapid, high-energy announcer'
-  },
-  RegalMonarch: {
-    label: 'The Regal Monarch',
-    voice: 'Charon',
-    prompt: 'Measured, precise, quietly commanding'
-  },
-  LateNightDJ: {
-    label: 'The Late-Night DJ',
-    voice: 'Zephyr',
-    prompt: 'Smooth, velvety, warm late-night radio host'
-  },
-  CheekySidekick: {
-    label: 'The Cheeky Sidekick',
-    voice: 'Puck',
-    prompt: 'Bright, quick, playful and mischievous'
-  },
-  MadScientist: {
-    label: 'The Mad Scientist',
-    voice: 'Fenrir',
-    prompt: 'Erratic, nasal, gleefully unhinged'
-  },
-  AdVoiceover: {
-    label: 'The Ad Voiceover',
-    voice: 'Kore',
-    prompt: 'Smooth, premium commercial voiceover'
-  },
-  GuardedNPC: {
-    label: 'The Guarded NPC',
-    voice: 'Orus',
-    prompt: 'Expressive character dialogue in a fantasy setting'
-  },
-  GameShowHost: {
-    label: 'The Game Show Host',
-    voice: 'Puck',
-    prompt: 'Vibrant and theatrical game show host'
-  }
-};
+function splitTeachingSegments(text) {
+    const clean = String(text || '').replace(/\r/g, '').trim();
+    if (!clean) return [];
+    const paragraphs = clean.split(/\n+/).map(p => p.trim()).filter(Boolean);
+    const segments = [];
+    const MAX_LEN = 380;
 
-const GEMINI_BASE_VOICES = [
-  'Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Leda', 'Orus', 'Aoede',
-  'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba',
-  'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar',
-  'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi',
-  'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat'
-];
-
-function makeGeminiVoiceEntries() {
-  const entries = [];
-
-  for (const [key, preset] of Object.entries(GEMINI_PRESETS)) {
-    const id = `en-US-${key}:GeminiTTS`;
-    entries.push({
-      id,
-      name: id,
-      voice: id,
-      shortName: id,
-      friendlyName: `${preset.label} (Gemini HD)`,
-      displayName: `${id} · Gemini · HD`,
-      display: `${id} · Gemini · HD`,
-      gender: 'Neutral',
-      Gender: 'Neutral',
-      locale: 'en-US',
-      Locale: 'en-US',
-      language: 'en-US',
-      category: 'HD',
-      tags: ['HD', 'Gemini', preset.label],
-      VoiceTag: {
-        ContentCategories: ['Gemini', 'HD'],
-        VoicePersonalities: [preset.label]
-      }
-    });
-  }
-
-  for (const v of GEMINI_BASE_VOICES) {
-    const id = `en-US-${v}:GeminiTTS`;
-    entries.push({
-      id,
-      name: id,
-      voice: id,
-      shortName: id,
-      friendlyName: `Gemini ${v}`,
-      displayName: `${id} · Gemini · HD`,
-      display: `${id} · Gemini · HD`,
-      gender: 'Neutral',
-      Gender: 'Neutral',
-      locale: 'en-US',
-      Locale: 'en-US',
-      language: 'en-US',
-      category: 'HD',
-      tags: ['HD', 'Gemini'],
-      VoiceTag: {
-        ContentCategories: ['Gemini', 'HD'],
-        VoicePersonalities: []
-      }
-    });
-  }
-
-  return entries;
-}
-
-function resolveGeminiVoice(voiceId) {
-  const clean = String(voiceId || '').trim();
-  const parts = clean.split(':');
-  const left = parts[0] || '';
-  const short = left.replace(/^en-[A-Z]{2}-/i, '');
-
-  if (GEMINI_PRESETS[short]) {
-    const p = GEMINI_PRESETS[short];
-    return { voiceName: p.voice, basePrompt: p.prompt };
-  }
-
-  const matchBase = GEMINI_BASE_VOICES.find(
-    v => v.toLowerCase() === short.toLowerCase()
-  );
-
-  if (matchBase) {
-    return { voiceName: matchBase, basePrompt: '' };
-  }
-
-  return { voiceName: 'Kore', basePrompt: '' };
-}
-
-function splitTextForGemini(text, maxChars = 3200) {
-  const src = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!src) return [];
-  if (src.length <= maxChars) return [src];
-
-  const sentences = src.match(/[^.!?\n]+[.!?]*\s*/g) || [src];
-  const chunks = [];
-  let current = '';
-
-  for (const s of sentences) {
-    if ((current + s).length > maxChars && current) {
-      chunks.push(current.trim());
-      current = '';
+    for (const para of paragraphs) {
+        if (para.length <= MAX_LEN) { segments.push(para); continue; }
+        const sentences = para.match(/[^.!?]+[.!?]+["')\]]*|[^.!?]+$/g) || [para];
+        let buf = '';
+        for (const s of sentences) {
+            const t = s.trim();
+            if (!t) continue;
+            if ((buf + ' ' + t).trim().length > MAX_LEN && buf) {
+                segments.push(buf.trim());
+                buf = '';
+            }
+            buf = (buf ? buf + ' ' : '') + t;
+        }
+        if (buf.trim()) segments.push(buf.trim());
     }
-    current += s;
-  }
-  if (current.trim()) chunks.push(current.trim());
-
-  // Fallback if a single sentence is absurdly long
-  const finalChunks = [];
-  for (const c of chunks) {
-    if (c.length <= maxChars) {
-      finalChunks.push(c);
-    } else {
-      for (let i = 0; i < c.length; i += maxChars) {
-        finalChunks.push(c.slice(i, i + maxChars));
-      }
+    if (segments.length > 18) {
+        const head = segments.slice(0, 17);
+        head.push(segments.slice(17).join(' '));
+        return head;
     }
-  }
-  return finalChunks;
+    return segments;
 }
 
-function pcmBase64ToUint8Array(base64) {
-  const binary = atob(base64);
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
+function detectRole(segment) {
+    const s = segment.trim();
+    if (/\?\s*$/.test(s) || /^(why|what|how|which|when|where|who|remember|ask yourself)\b/i.test(s)) return 'question';
+    if (/\b(lab|patient|clinical|diagnos|disease|disorder|deficien|test|result|complication|trap|watch for|important|remember|exam)\b/i.test(s)) return 'clinical';
+    if (/\b(is defined as|refers to|means|is called|definition|nomenclature)\b/i.test(s) || /[:—]\s/.test(s)) return 'definition';
+    return 'explain';
 }
 
-function createWavHeader(pcmLength, sampleRate = 24000, numChannels = 1, bitsPerSample = 16) {
-  const header = new ArrayBuffer(44);
-  const view = new DataView(header);
+function buildSegmentBody(baseBody, segment, role) {
+    const baseSpeed = Number(baseBody.speed || 1.0);
+    const isDragonHD = /DragonHD/i.test(String(baseBody.voice || ''));
+    const rawStyle = baseBody.style ? String(baseBody.style) : '';
+    const hasStyle = rawStyle && !/^(none|normal|calm)$/i.test(rawStyle);
 
-  const writeString = (offset, string) => {
-    for (let i = 0; i < string.length; i++) {
-      view.setUint8(offset + i, string.charCodeAt(i));
+    let mult = 1.0;
+    if (role === 'definition') mult = 0.93;
+    else if (role === 'clinical') mult = 0.97;
+    else if (role === 'question') mult = 1.04;
+
+    const speed = clamp(Number((baseSpeed * mult).toFixed(2)), 0.75, 1.4);
+
+    const out = {
+        ...baseBody,
+        input: segment,
+        speed
+    };
+
+    if (isDragonHD) {
+        // DragonHD ignores styles on VoiceCafe; keep it safe and rely on pace variation
+        delete out.style;
+        delete out.styleDegree;
+    } else if (hasStyle) {
+        out.style = rawStyle;
+        out.styleDegree = 1.35;
     }
-  };
 
-  const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
-  const blockAlign = numChannels * (bitsPerSample / 8);
-
-  writeString(0, 'RIFF');
-  view.setUint32(4, 36 + pcmLength, true);
-  writeString(8, 'WAVE');
-  writeString(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, numChannels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, byteRate, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, bitsPerSample, true);
-  writeString(36, 'data');
-  view.setUint32(40, pcmLength, true);
-
-  return new Uint8Array(header);
+    return out;
 }
 
-function concatUint8Arrays(arrays) {
-  const total = arrays.reduce((sum, a) => sum + a.length, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const a of arrays) {
-    out.set(a, offset);
-    offset += a.length;
-  }
-  return out;
+function stripMp3Id3v2(u8) {
+    if (u8.length >= 10 && u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33) {
+        const size = ((u8[6] & 0x7f) << 21) | ((u8[7] & 0x7f) << 14) | ((u8[8] & 0x7f) << 7) | (u8[9] & 0x7f);
+        const end = 10 + size;
+        if (end < u8.length) return u8.subarray(end);
+    }
+    return u8;
+}
+function stripMp3Id3v1(u8) {
+    if (u8.length > 128) {
+        const idx = u8.length - 128;
+        if (u8[idx] === 0x54 && u8[idx + 1] === 0x41 && u8[idx + 2] === 0x47) return u8.subarray(0, idx);
+    }
+    return u8;
+}
+function concatUint8(arrays) {
+    const total = arrays.reduce((s, a) => s + a.length, 0);
+    const out = new Uint8Array(total);
+    let o = 0;
+    for (const a of arrays) { out.set(a, o); o += a.length; }
+    return out;
+}
+function stitchAudio(buffers) {
+    if (!buffers.length) return null;
+    if (buffers.length === 1) return buffers[0];
+    const first = buffers[0];
+    const isWav = first.length >= 12 && first[0] === 0x52 && first[1] === 0x49 && first[2] === 0x46 && first[3] === 0x46;
+    if (isWav) {
+        const pcmParts = buffers.map(b => b.length > 44 ? b.subarray(44) : new Uint8Array(0));
+        const fullPcm = concatUint8(pcmParts);
+        const view = new DataView(first.buffer, first.byteOffset, 44);
+        const sampleRate = view.getUint32(24, true) || 24000;
+        const channels = view.getUint16(22, true) || 1;
+        const bitsPerSample = view.getUint16(34, true) || 16;
+        const byteRate = sampleRate * channels * (bitsPerSample / 8);
+        const blockAlign = channels * (bitsPerSample / 8);
+        const header = new Uint8Array(44);
+        const hv = new DataView(header.buffer);
+        header.set([0x52,0x49,0x46,0x46],0); hv.setUint32(4,36+fullPcm.length,true);
+        header.set([0x57,0x41,0x56,0x45],8); header.set([0x66,0x6d,0x74,0x20],12);
+        hv.setUint32(16,16,true); hv.setUint16(20,1,true); hv.setUint16(22,channels,true);
+        hv.setUint32(24,sampleRate,true); hv.setUint32(28,byteRate,true); hv.setUint16(32,blockAlign,true);
+        hv.setUint16(34,bitsPerSample,true); header.set([0x64,0x61,0x74,0x61],36); hv.setUint32(40,fullPcm.length,true);
+        return concatUint8([header, fullPcm]);
+    }
+    return concatUint8(buffers.map((b, i) => i > 0 ? stripMp3Id3v2(stripMp3Id3v1(b)) : stripMp3Id3v1(b)));
 }
 
 async function sha256Hex(text) {
-  const data = new TextEncoder().encode(text);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(hashBuffer))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
+    const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2,'0')).join('');
 }
 
-async function callGeminiChunk(text, voiceName, stylePrompt, apiKey) {
-  const candidateModels = [
-    'gemini-2.5-flash-preview-tts',
-    'gemini-2.5-flash-tts',
-    'gemini-2.5-pro-preview-tts',
-    'gemini-2.5-pro-tts'
-  ];
+async function handleExpressiveTTS(requestBody) {
+    const text = String(requestBody.input || '').trim();
+    if (!text) return await handleTTSJson(requestBody);
 
-  let fullPrompt = text;
-  const prefix = [stylePrompt].filter(Boolean).join('. ');
-  if (prefix) {
-    fullPrompt = `Speak with this style: ${prefix}. Text: ${text}`;
-  }
+    const cache = caches.default;
+    const hash = await sha256Hex(JSON.stringify({
+        v: requestBody.voice,
+        s: requestBody.style || '',
+        sp: requestBody.speed || 1,
+        t: text
+    }));
+    const cacheKey = new Request(`https://voicecafe.internal/tts/${hash}`, { method: 'GET' });
+    const cached = await cache.match(cacheKey);
+    if (cached) return cached;
 
-  let lastError = null;
+    if (text.length < 140 && !/[.!?]\s+/.test(text)) {
+        const res = await handleTTSJson(requestBody);
+        if (res.ok) await cache.put(cacheKey, res.clone());
+        return res;
+    }
 
-  for (const model of candidateModels) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const segments = splitTeachingSegments(text);
+    if (segments.length <= 1) {
+        const res = await handleTTSJson(requestBody);
+        if (res.ok) await cache.put(cacheKey, res.clone());
+        return res;
+    }
 
-    const payload = {
-      contents: [{
-        parts: [{ text: fullPrompt }]
-      }],
-      generationConfig: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName
+    try {
+        const buffers = [];
+        let contentType = 'audio/mpeg';
+        const CONCURRENCY = 3;
+
+        for (let i = 0; i < segments.length; i += CONCURRENCY) {
+            const batch = segments.slice(i, i + CONCURRENCY);
+            const results = await Promise.all(batch.map(async (seg) => {
+                const role = detectRole(seg);
+                const segBody = buildSegmentBody(requestBody, seg, role);
+                const res = await handleTTSJson(segBody);
+                if (!res.ok) throw new Error(`Segment failed: ${res.status}`);
+                return {
+                    ct: res.headers.get('content-type') || 'audio/mpeg',
+                    u8: new Uint8Array(await res.arrayBuffer())
+                };
+            }));
+            for (const r of results) {
+                if (r.ct) contentType = r.ct;
+                buffers.push(r.u8);
             }
-          }
         }
-      }
-    };
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-
-    if (res.status === 404) {
-      lastError = new Error(`Model ${model} not found`);
-      continue;
+        const stitched = stitchAudio(buffers);
+        const finalRes = new Response(stitched, {
+            status: 200,
+            headers: {
+                'Content-Type': contentType,
+                'Cache-Control': 'public, max-age=31536000',
+                ...makeCORSHeaders()
+            }
+        });
+        await cache.put(cacheKey, finalRes.clone());
+        return finalRes;
+    } catch (err) {
+        return await handleTTSJson(requestBody);
     }
-
-    const data = await res.json().catch(() => null);
-
-    if (!res.ok) {
-      const msg = data?.error?.message || `HTTP ${res.status}`;
-      const err = new Error(msg);
-      err.status = res.status;
-      throw err;
-    }
-
-    const b64 = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (!b64) {
-      throw new Error('Gemini returned no audio data');
-    }
-
-    return pcmBase64ToUint8Array(b64);
-  }
-
-  throw lastError || new Error('No Gemini TTS model available');
 }
 
-async function handleGeminiTTS(body, env) {
-  const text = String(body.input || body.text || '').trim();
-  if (!text) {
-    return new Response(JSON.stringify({
-      error: { message: 'Empty input text' }
-    }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json', ...makeCORSHeaders() }
-    });
-  }
+async function handleRequest(request, env) {
+    const statsService = createStatsService(env);
+    if (request.method === "OPTIONS") return handleOptions(request);
 
-  const rawKeys = env.GEMINI_API_KEYS || env.GEMINI_API_KEY || body.apiKey || '';
-  const keys = String(rawKeys).split(',').map(k => k.trim()).filter(Boolean);
+    const requestUrl = new URL(request.url);
+    const path = requestUrl.pathname;
 
-  if (!keys.length) {
-    return new Response(JSON.stringify({
-      error: {
-        message: 'Add GEMINI_API_KEYS in Cloudflare Worker Variables and Secrets (comma-separated)'
-      }
-    }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json', ...makeCORSHeaders() }
-    });
-  }
+    if (path === "/" || path === "/index.html") {
+        await incrementStats(statsService, 'pageViews', 1);
+        return new Response(getHTMLPage(env.GA_MEASUREMENT_ID || null, statsService.isEnabled()), {
+            headers: { "Content-Type": "text/html; charset=utf-8", ...makeCORSHeaders() }
+        });
+    }
 
-  const { voiceName, basePrompt } = resolveGeminiVoice(body.voice);
-  const style = body.style && body.style !== 'none'
-    ? String(body.style)
-    : '';
+    if (path === "/v1/stats") return handleStatsRequest(statsService);
+    if (path === "/v1/locales") return await handleLocalesRequest(request);
 
-  const combinedStyle = [basePrompt, style].filter(Boolean).join('. ');
+    if (path === "/v1/voices") {
+        const englishLocales = ["en-US","en-GB","en-AU","en-CA","en-IE","en-IN","en-NZ","en-ZA","en-SG","en-HK","en-KE","en-NG","en-PH","en-TZ"];
+        const all = new Map();
+        const results = await Promise.all(englishLocales.map(async (loc) => {
+            const u = new URL(request.url);
+            u.searchParams.set("locale", loc);
+            try {
+                const res = await handleVoicesRequest(new Request(u.toString(), request));
+                if (!res.ok) return [];
+                const data = await res.json();
+                return Array.isArray(data) ? data : (data.voices || data.data || []);
+            } catch (e) { return []; }
+        }));
+        for (const list of results) {
+            for (const v of list) if (v && v.shortName) all.set(v.shortName, v);
+        }
+        const original = await handleVoicesRequest(request);
+        let base = {};
+        try { base = await original.clone().json(); } catch (e) {}
+        const merged = Array.from(all.values());
+        const out = Array.isArray(base) ? merged : { ...base, voices: merged };
+        return new Response(JSON.stringify(out), {
+            headers: { "Content-Type": "application/json", ...makeCORSHeaders() }
+        });
+    }
 
-  const cache = caches.default;
-  const textHash = await sha256Hex(`${body.voice}|${combinedStyle}|${text}`);
-  const cacheUrl = `https://tts-cache.internal/gemini/${textHash}`;
-  const cacheKey = new Request(cacheUrl, { method: 'GET' });
+    if (path === "/v1/models") return await handleModelsRequest(request);
+    if (path === "/tts.json") return await handleTTSSourceRequest(request, env);
+    if (path === "/v1/audio/transcriptions") return await handleAudioTranscription(request, env);
 
-  const cached = await cache.match(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const chunks = splitTextForGemini(text, 3200);
-    const pcmParts = [];
-
-    for (let i = 0; i < chunks.length; i++) {
-      const key = keys[i % keys.length];
-      let attempt = 0;
-      let success = false;
-
-      while (attempt < 2 && !success) {
+    if (path === "/v1/audio/speech") {
         try {
-          const pcm = await callGeminiChunk(chunks[i], voiceName, combinedStyle, key);
-          pcmParts.push(pcm);
-          success = true;
-        } catch (err) {
-          attempt++;
-          if (err.status === 429 || err.status === 403) {
-            // Try next key if available
-            if (keys.length > 1 && attempt === 1) {
-              continue;
-            }
-            // Short delay for rate limit
-            if (attempt === 1) {
-              await new Promise(r => setTimeout(r, 4000));
-            } else {
-              throw err;
-            }
-          } else {
-            throw err;
-          }
+            const contentType = request.headers.get("content-type") || "";
+            if (contentType.includes("multipart/form-data")) return await handleTTSFileUpload(request);
+            const requestBody = await request.json();
+            return await handleExpressiveTTS(requestBody);
+        } catch (error) {
+            return new Response(JSON.stringify({
+                error: { message: error.message, type: "api_error" }
+            }), {
+                status: 500,
+                headers: { "Content-Type": "application/json", ...makeCORSHeaders() }
+            });
         }
-      }
     }
 
-    const fullPcm = concatUint8Arrays(pcmParts);
-    const wavHeader = createWavHeader(fullPcm.length, 24000, 1, 16);
-    const wavBytes = concatUint8Arrays([wavHeader, fullPcm]);
-
-    const response = new Response(wavBytes, {
-      status: 200,
-      headers: {
-        'Content-Type': 'audio/wav',
-        'Cache-Control': 'public, max-age=31536000',
-        ...makeCORSHeaders()
-      }
-    });
-
-    // Store in Cloudflare edge cache so replays cost 0 Gemini requests
-    await cache.put(cacheKey, response.clone());
-    return response;
-  } catch (error) {
-    return new Response(JSON.stringify({
-      error: {
-        message: error.message || 'Gemini TTS failed',
-        type: 'gemini_tts_error'
-      }
-    }), {
-      status: error.status || 500,
-      headers: { 'Content-Type': 'application/json', ...makeCORSHeaders() }
-    });
-  }
-}
-
-function isGeminiVoice(voice) {
-  return typeof voice === 'string' && /gemini/i.test(voice);
-}
-
-/* ============================================================
-   MAIN REQUEST HANDLER
-   ============================================================ */
-
-async function handleRequest(request, env, ctx) {
-  const statsService = createStatsService(env);
-
-  if (request.method === 'OPTIONS') {
-    return handleOptions(request);
-  }
-
-  const requestUrl = new URL(request.url);
-  const path = requestUrl.pathname;
-
-  if (path === '/' || path === '/index.html') {
-    await incrementStats(statsService, 'pageViews', 1);
-    const gaMeasurementId = env.GA_MEASUREMENT_ID || null;
-    const statsEnabled = statsService.isEnabled();
-
-    return new Response(getHTMLPage(gaMeasurementId, statsEnabled), {
-      headers: {
-        'Content-Type': 'text/html; charset=utf-8',
-        ...makeCORSHeaders()
-      }
-    });
-  }
-
-  if (path === '/v1/stats') {
-    return handleStatsRequest(statsService);
-  }
-
-  if (path === '/v1/locales') {
-    return await handleLocalesRequest(request);
-  }
-
-  // Inject Gemini voices into the existing VoiceCafe voice list
-  if (path === '/v1/voices') {
-    const originalRes = await handleVoicesRequest(request);
-    try {
-      const data = await originalRes.json();
-      const geminiList = makeGeminiVoiceEntries();
-
-      if (Array.isArray(data)) {
-        data.unshift(...geminiList);
-      } else if (data && Array.isArray(data.data)) {
-        data.data.unshift(...geminiList);
-      } else if (data && Array.isArray(data.voices)) {
-        data.voices.unshift(...geminiList);
-      }
-
-      return new Response(JSON.stringify(data), {
-        status: originalRes.status,
-        headers: {
-          'Content-Type': 'application/json',
-          ...makeCORSHeaders()
-        }
-      });
-    } catch (e) {
-      return originalRes;
-    }
-  }
-
-  if (path === '/v1/models') {
-    return await handleModelsRequest(request);
-  }
-
-  if (path === '/tts.json') {
-    return await handleTTSSourceRequest(request, env);
-  }
-
-  if (path === '/v1/audio/transcriptions') {
-    try {
-      return await handleAudioTranscription(request, env);
-    } catch (error) {
-      console.error('Audio transcription error:', error);
-      return new Response(JSON.stringify({
-        error: {
-          message: error.message,
-          type: 'api_error',
-          param: null,
-          code: 'transcription_error'
-        }
-      }), {
-        status: 500,
-        headers: {
-          'Content-Type': 'application/json',
-          ...makeCORSHeaders()
-        }
-      });
-    }
-  }
-
-  if (path === '/v1/audio/speech') {
-    try {
-      const contentType = request.headers.get('content-type') || '';
-
-      if (contentType.includes('multipart/form-data')) {
-        const formData = await request.formData();
-        const file = formData.get('file');
-        let textLength = 0;
-        if (file) {
-          const text = await file.text();
-          textLength = text.length;
-        }
-
-        const response = await handleTTSFileUpload(request);
-        if (response.ok) {
-          await incrementStats(statsService, 'ttsCalls', 1);
-          await incrementStats(statsService, 'ttsChars', textLength);
-        }
-        return response;
-      }
-
-      const requestBody = await request.json();
-
-      // Route Gemini voices to Gemini TTS; everything else stays on VoiceCafe
-      if (isGeminiVoice(requestBody.voice)) {
-        return await handleGeminiTTS(requestBody, env);
-      }
-
-      const textLength = requestBody.input ? requestBody.input.length : 0;
-      const response = await handleTTSJson(requestBody);
-
-      if (response.ok) {
-        await incrementStats(statsService, 'ttsCalls', 1);
-        await incrementStats(statsService, 'ttsChars', textLength);
-      }
-
-      return response;
-
-    } catch (error) {
-      console.error('Error:', error);
-      return new Response(JSON.stringify({
-        error: {
-          message: error.message,
-          type: 'api_error',
-          param: null,
-          code: 'edge_tts_error'
-        }
-      }), {
-        status: 500,
-        headers: {
-          'Content-Type': 'application/json',
-          ...makeCORSHeaders()
-        }
-      });
-    }
-  }
-
-  return new Response('Not Found', { status: 404 });
+    return new Response("Not Found", { status: 404 });
 }
 
 export default {
-  async fetch(request, env, ctx) {
-    return handleRequest(request, env, ctx);
-  }
+    async fetch(request, env, ctx) {
+        return handleRequest(request, env);
+    }
 };
